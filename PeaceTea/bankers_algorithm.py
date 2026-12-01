@@ -18,6 +18,7 @@ def compute_need(max_matrix, allocation):
         need.append(row)
     return need
 
+
 # Computing the resources still available in the system
 def compute_available(total, allocation):
     available = []
@@ -27,6 +28,42 @@ def compute_available(total, allocation):
             used = used + allocation[i][j]
         available.append(total[j] - used)
     return available
+
+
+# Computing the total allocated resources of all processes
+def compute_total_allocation(allocation):
+    total_allocated = []
+    for j in range(len(allocation[0])):
+        used = 0
+        for i in range(len(allocation)):
+            used = used + allocation[i][j]
+        total_allocated.append(used)
+    return total_allocated
+
+
+# Shows the step-by-step computation of Total Allocated and Available resources
+def trace_total_allocation(total, allocation):
+    total_allocated = compute_total_allocation(allocation)
+    lines = ["===== HOW AVAILABLE IS COMPUTED =====", "",
+             "Step 1: Total Allocated = add up each column of Allocation"]
+
+    for j in range(len(total)):
+        parts = []
+        for i in range(len(allocation)):
+            parts.append(str(allocation[i][j]))
+        lines.append("   R%d: %s = %d"
+                    % (j, " + ".join(parts), total_allocated[j]))
+
+    lines.append("")
+    lines.append("Step 2: Available = Total - Total Allocated")
+
+    for j in range(len(total)):
+        lines.append("   R%d: %d - %d = %d"
+                    % (j, total[j], total_allocated[j],
+                       total[j] - total_allocated[j]))
+
+    lines.append("")
+    return lines
 
 
 # Checking if the requested or needed resources are within the available amount
@@ -76,6 +113,7 @@ def safety_algorithm(available, allocation, need):
                             % (i, vec(need[i]), vec(old_work)))
                 steps.append("     Work = %s + Alloc %s = %s  ->  Finish[P%d] = True"
                             % (vec(old_work), vec(allocation[i]), vec(work), i))
+                steps.append("     Finish = " + str(finish))
                 work_rows.append([str(step_no), "P" + str(i), vec(work), "True"])
                 step_no = step_no + 1
             else:
@@ -125,12 +163,29 @@ def resource_request(pid, request, available, allocation, need):
     lines.append("     Available       = %s" % vec(new_available))
     lines.append("     Allocation[P%d] = %s" % (pid, vec(new_allocation[pid])))
     lines.append("     Need[P%d]       = %s" % (pid, vec(new_need[pid])))
+
+    # Shows the temporary allocation of every process
+    lines.append("     Tentative Allocation (every process):")
+    for i in range(len(new_allocation)):
+        lines.append("          P%d = %s" % (i, vec(new_allocation[i])))
+
+    # Shows the remaining resources needed by every process
+    lines.append("     Tentative Need (every process):")
+    for i in range(len(new_need)):
+        lines.append("          P%d = %s" % (i, vec(new_need[i])))
+
     lines.append("")
     lines.append("Step 4: Run Safety Algorithm on the tentative state")
 
     result = safety_algorithm(new_available, new_allocation, new_need)
     for s in result[4]:
         lines.append("     " + s)
+
+    # Displays the safety result and safe sequence
+    if result[0]:
+        lines.append("Safety result: SAFE STATE.  Safe sequence = < " + ", ".join(result[1]) + " >")
+    else:
+        lines.append("Safety result: UNSAFE STATE.  No safe sequence exists.")
 
     if result[0]:
         lines.append("Tentative state is SAFE  ->  GRANT the request.")
