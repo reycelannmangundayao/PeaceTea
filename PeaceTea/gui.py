@@ -24,13 +24,14 @@ from tkinter import font as tkfont
 # the Banker's Algorithm (computation only)
 from bankers_algorithm import (compute_need, compute_available,
                             safety_algorithm, resource_request, vec)
+from bankers_algorithm import compute_total_allocation, trace_total_allocation
 
-# pixel art and retro-style text
+# pixel art (sprites + drawing helpers)
 from pixel_art import (MONSTER, MONSTER_COLORS, LOCK, LOCK_COLORS, CLOUD, CLOUD_COLORS,
                     HERO, draw_sprite, draw_pixel_text, draw_pixel_text_centered,
                     draw_ground)
 
-# member data and color scheme
+# member names, colors and limits
 from settings import (MEMBERS, NIGHT, PANEL, OUTLINE, CREAM, TEXT, DARK, YELLOW,
                     GREEN, PINK, BLUE, PURPLE, RED, ORANGE, GREY,
                     WINDOW, WINDOW_EDGE, INPUT_BG, ROW_STRIPE,
@@ -42,7 +43,7 @@ root.geometry("1100x760")
 root.minsize(1100, 760)
 root.configure(bg=NIGHT)
 
-# open the window maximized
+# open the window maximized (Windows/Mac use "zoomed", Linux uses -zoomed)
 try:
     root.state("zoomed")
 except tk.TclError:
@@ -72,6 +73,10 @@ style.configure("Treeview.Heading", background=YELLOW, foreground=DARK,
 style.map("Treeview.Heading", background=[("active", WINDOW_EDGE)])
 # the highlighted row (the step being shown) is gold
 style.map("Treeview", background=[("selected", YELLOW)], foreground=[("selected", DARK)])
+# the scroll bar of the quest log: gold handle on a dark track
+style.configure("Log.Vertical.TScrollbar", background=YELLOW, troughcolor=INPUT_BG,
+                bordercolor=OUTLINE, arrowcolor=DARK, lightcolor=YELLOW, darkcolor=YELLOW)
+style.map("Log.Vertical.TScrollbar", background=[("active", WINDOW_EDGE)])
 
 # darker shade of each button color (the bottom edge that makes buttons look 3D)
 SHADES = {GREEN: "#1f9e5a", PURPLE: "#5a3fb0", BLUE: "#1f6fbf", PINK: "#b8306b",
@@ -567,7 +572,7 @@ def draw_howto_screen(event=None):
         howto_canvas.create_text(405, 470, text="◀ SAFE", fill=GREEN, font=F_NORMAL,
                                 tags="middle")
         howto_canvas.create_text(695, 470, text="UNSAFE ▶", fill=RED, font=F_NORMAL,
-                                tags="middle")
+                            tags="middle")
         howto_canvas.create_text(260, 588, text="ANGEL FORM", fill=YELLOW, font=F_SMALL,
                                 tags="middle")
         howto_canvas.create_text(550, 588, text="FALLEN ANGEL (NOW)", fill="#d6b8ff",
@@ -641,7 +646,7 @@ def draw_party_screen(event=None):
             hero_colors = {"K": OUTLINE, "H": "#5a3a1a", "S": "#ffcc99", "C": color}
             draw_sprite(party_canvas, left + 58, top + 60, HERO, 10, hero_colors, card)
             party_canvas.create_text(left + 98, top + 205, text="missing:\n" + picture_file,
-                                    fill=DARK, font=F_SMALL, justify="center", tags=card)
+                                fill=DARK, font=F_SMALL, justify="center", tags=card)
 
         party_canvas.create_text(left + 98, top + 298, text=name, fill=TEXT, font=F_BIG,
                                 tags=card)
@@ -788,6 +793,11 @@ def make_table(row, column, title, rowspan=1):
 available_table, available_title = make_table(0, 0, "AVAILABLE")
 need_table, need_title = make_table(1, 0, "NEED = MAX - ALLOCATION")
 work_table, work_title = make_table(0, 1, "WORK / FINISH", rowspan=2)
+# TOTAL ALLOCATED goes on top, so the tables above move down one row
+total_allocated_table, total_allocated_title = make_table(0, 0, "TOTAL ALLOCATED")
+available_table.master.grid_configure(row=1)
+need_table.master.grid_configure(row=2)
+work_table.master.grid_configure(rowspan=3)
 
 # ----- RESULTS: quest log (step-by-step trace) -----
 box8, log_body = pixel_panel(content, "QUEST LOG (STEP-BY-STEP TRACE)", GREEN)
@@ -795,10 +805,35 @@ box8.pack(fill="x", padx=10, pady=(5, 15))
 quest_log = tk.Text(log_body, height=20, font=F_LOG, bg="#0b0618", fg="#c8ffd8",
                     wrap="none", relief="flat", padx=8, pady=6)
 quest_log.pack(fill="x")
+log_scrollbar = ttk.Scrollbar(log_body, orient="vertical", style="Log.Vertical.TScrollbar")
+quest_log.config(yscrollcommand=log_scrollbar.set)
+log_scrollbar.config(command=quest_log.yview)
+log_scrollbar.pack(side="right", fill="y", before=quest_log)   # the scroll tab on the right
 quest_log.tag_configure("yes", foreground=GREEN)
 quest_log.tag_configure("no", foreground=RED)
 quest_log.tag_configure("title", foreground=YELLOW)
 quest_log.tag_configure("current", background=YELLOW, foreground=DARK)   # line being shown
+
+
+def on_log_wheel(event):
+    """Mouse wheel over the quest log scrolls the LOG (3 lines at a time).
+    When the log is already at its top or bottom, the page scrolls instead."""
+    if event.num == 4:                      # Linux scroll up
+        direction = -1
+    elif event.num == 5:                    # Linux scroll down
+        direction = 1
+    else:                                   # Windows / Mac
+        direction = -1 if event.delta > 0 else 1
+    top, bottom = quest_log.yview()
+    if (direction < 0 and top <= 0.0) or (direction > 0 and bottom >= 1.0):
+        return                              # nothing left in the log: let the page scroll
+    quest_log.yview_scroll(direction * 3, "units")
+    return "break"                          # the page does not scroll too
+
+
+quest_log.bind("<MouseWheel>", on_log_wheel)
+quest_log.bind("<Button-4>", on_log_wheel)
+quest_log.bind("<Button-5>", on_log_wheel)
 
 
 # ---------------------------------------------------------------------
@@ -968,6 +1003,16 @@ def show_tables(need, available, work_rows, label):
     work_title.config(text="WORK / FINISH" + label)
 
 
+def show_total_allocated(total_allocated, label):
+    """Fills the TOTAL ALLOCATED table (column sums of Allocation).
+    label is '' for the normal state or ' (TENTATIVE)' for a request."""
+    r_names = []
+    for j in range(len(total_allocated)):
+        r_names.append("R" + str(j))
+    fill_table(total_allocated_table, r_names, [total_allocated])
+    total_allocated_title.config(text="TOTAL ALLOCATED" + label)
+
+
 def matrix_text(title, matrix, m):
     """Builds a text table like:   P0    0     1     0"""
     lines = [title]
@@ -1006,6 +1051,8 @@ def state_log(total, allocation, max_matrix, need, available):
     lines = lines + matrix_text("ALLOCATION", allocation, m)
     lines = lines + matrix_text("MAX", max_matrix, m)
     lines = lines + matrix_text("NEED = MAX - ALLOCATION", need, m)
+    lines = lines + trace_total_allocation(total, allocation)
+    lines.append("Total Allocated = column sums of Allocation = " + vec(compute_total_allocation(allocation)))
     lines.append("Available  = Total - column sums of Allocation = " + vec(available))
     lines.append("")
     return lines
@@ -1251,7 +1298,7 @@ def show_next_step():
         status_lines = status.split("\n")
         for k in range(len(status_lines)):           # one line at a time, 20 px apart
             stage.create_text(TEXT_X, 165 + k * 20, text=status_lines[k], fill=color,
-                            fnt=F_SMALL, anchor="nw", tags="status")
+                            font=F_SMALL, anchor="nw", tags="status")
         highlight_table_row(need_table, pid)
         highlight_log_line(line_number)
     else:
@@ -1357,6 +1404,7 @@ def run_safety(step_mode=False):
     is_safe, sequence, work_rows, finish, steps = result
 
     show_tables(need, available, work_rows, "")
+    show_total_allocated(compute_total_allocation(allocation), "")
 
     lines = state_log(total, allocation, max_matrix, need, available)
     lines = lines + ["===== SAFETY ALGORITHM =====", ""] + steps
@@ -1401,6 +1449,7 @@ def check_request():
     if result is None:
         # stopped at step 1 or 2 -> show the current state, no animation
         show_tables(need, available, [["Init", "-", vec(available), "-"]], "")
+        show_total_allocated(compute_total_allocation(allocation), "")
         if decision == "DENIED":
             stage_message("DENIED", RED, "P%d ASKED FOR MORE THAN ITS MAX CLAIM!" % pid)
         else:
@@ -1408,6 +1457,10 @@ def check_request():
     else:
         # step 3 reached -> play the stage on the tentative state
         show_tables(new_need, new_available, result[2], " (TENTATIVE)")
+        tentative_allocated = []                       # Total Allocated after the request:
+        for j in range(len(total)):                    # Total - tentative Available
+            tentative_allocated.append(total[j] - new_available[j])
+        show_total_allocated(tentative_allocated, " (TENTATIVE)")
         start_run(result, lines, ("GRANT", "WAIT",
                                 "IT IS SAFE! P%d GETS ITS RESOURCES." % pid,
                                 "GRANTING P%d WOULD TURN HIM INTO A DEVIL!" % pid), False)
@@ -1418,6 +1471,7 @@ def clear_output():
     run_info = None
     for table in (need_table, available_table, work_table):
         table.delete(*table.get_children())
+    total_allocated_table.delete(*total_allocated_table.get_children())
     quest_log.delete("1.0", "end")
     quest_log.insert("end", "> Fill in the tables, then press RUN SAFETY ALGORITHM.\n")
     stage_reset(max(1, len(alloc_entries)), "READY? PRESS RUN SAFETY ALGORITHM!")
@@ -1430,7 +1484,7 @@ def set_entry(entry, value):
 
 
 # ---------------------------------------------------------------------
-#  SAMPLES:(5 processes, 3 resources), set up to show
+#  SAMPLES: the textbook example (5 processes, 3 resources), set up to show
 #  each possible result. Each sample is:
 #    (button text, what it shows, Max matrix, requesting process, request,
 #     "run" = run the Safety Algorithm / "request" = check the request)
@@ -1455,7 +1509,7 @@ def show_sample_menu():
     """LOAD SAMPLE: a menu to choose which result you want to see."""
     outer, inner = make_dialog_box("LOAD A SAMPLE", YELLOW)
     tk.Label(inner, text="Pick the result you want to see:", bg=WINDOW, fg=TEXT,
-            font=F_SMALL).pack(pady=(0, 12))
+             font=F_SMALL).pack(pady=(0, 12))
     for k in range(len(SAMPLES)):
         name, what, max_matrix, pid, request, action = SAMPLES[k]
         row = tk.Frame(inner, bg=WINDOW)
